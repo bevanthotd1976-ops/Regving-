@@ -510,4 +510,472 @@ local function CheckQuest()
             CFrameMon = CFrame.new(61922.6, 18.5, 1493.9)
         elseif myLevel >= 450 and myLevel <= 474 then
             Mon, LevelQuest, NameQuest, NameMon = "God's Guard", 1, "SkyExp1Quest", "God's Guard"
-            CFr
+            CFrameQuest = CFrame.new(-4721.88, 843.87, -1949.96)
+            CFrameMon = CFrame.new(-4710.04, 845.27, -1927.31)
+        elseif myLevel >= 475 and myLevel <= 524 then
+            Mon, LevelQuest, NameQuest, NameMon = "Shanda", 2, "SkyExp1Quest", "Shanda"
+            CFrameQuest = CFrame.new(-7859.09, 5544.19, -381.47)
+            CFrameMon = CFrame.new(-7678.49, 5566.4, -497.22)
+        elseif myLevel >= 525 and myLevel <= 549 then
+            Mon, LevelQuest, NameQuest, NameMon = "Royal Squad", 1, "SkyExp2Quest", "Royal Squad"
+            CFrameQuest = CFrame.new(-7906.81, 5634.66, -1411.99)
+            CFrameMon = CFrame.new(-7624.25, 5658.13, -1467.35)
+        elseif myLevel >= 550 and myLevel <= 624 then
+            Mon, LevelQuest, NameQuest, NameMon = "Royal Soldier", 2, "SkyExp2Quest", "Royal Soldier"
+            CFrameQuest = CFrame.new(-7906.81, 5634.66, -1411.99)
+            CFrameMon = CFrame.new(-7836.75, 5645.66, -1790.62)
+        elseif myLevel >= 625 and myLevel <= 649 then
+            Mon, LevelQuest, NameQuest, NameMon = "Galley Pirate", 1, "FountainQuest", "Galley Pirate"
+            CFrameQuest = CFrame.new(5259.81, 37.35, 4050.02)
+            CFrameMon = CFrame.new(5551.02, 78.9, 3930.41)
+        elseif myLevel >= 650 then
+            Mon, LevelQuest, NameQuest, NameMon = "Galley Captain", 2, "FountainQuest", "Galley Captain"
+            CFrameQuest = CFrame.new(5259.81, 37.35, 4050.02)
+            CFrameMon = CFrame.new(5441.95, 42.5, 4950.09)
+        end
+    elseif World2 and myLevel >= 700 and myLevel <= 724 then
+        Mon, LevelQuest, NameQuest, NameMon = "Raider", 1, "Area1Quest", "Raider"
+        CFrameQuest = CFrame.new(-424.8, 71.7, 1835.4)
+        CFrameMon = CFrame.new(-710.0, 80.0, 2350.0)
+    elseif World3 and myLevel >= 2550 and myLevel <= 3000 then
+        Mon, LevelQuest, NameQuest, NameMon = "Mythological Pirate", 2, "MarineTreeIslandQuest", "Mythological Pirate"
+        CFrameQuest = CFrame.new(-13456.0, 469.4, -7039.9)
+        CFrameMon = CFrame.new(-13500.0, 500.0, -7200.0)
+    end
+    -- Bang cu chi la du phong: khong co du lieu level 725-2549,
+    -- va du lieu Sea 1 co the da sai sau Update 30.
+end
+
+-- [6] CUSTOM HUB UI (không cần tải thư viện ngoài)
+local UIS = game:GetService("UserInputService")
+
+local THEME = {
+    window = Color3.fromRGB(22, 23, 27),
+    row = Color3.fromRGB(31, 32, 37),
+    side = Color3.fromRGB(29, 30, 35),
+    sideActive = Color3.fromRGB(39, 40, 46),
+    box = Color3.fromRGB(44, 45, 51),
+    track = Color3.fromRGB(58, 59, 66),
+    accent = Color3.fromRGB(88, 101, 242),
+    text = Color3.fromRGB(235, 236, 240),
+    dim = Color3.fromRGB(150, 152, 160),
+    off = Color3.fromRGB(120, 122, 130),
+}
+
+local function make(class, props)
+    local object = Instance.new(class)
+    local parent = props.Parent
+    props.Parent = nil
+    for key, value in pairs(props) do object[key] = value end
+    object.Parent = parent
+    return object
+end
+
+local function round(object, radius)
+    make("UICorner", { CornerRadius = UDim.new(0, radius or 8), Parent = object })
+    return object
+end
+
+local function label(props)
+    props.BackgroundTransparency = 1
+    props.Font = props.Font or Enum.Font.GothamMedium
+    props.TextSize = props.TextSize or 12
+    props.TextColor3 = props.TextColor3 or THEME.text
+    props.TextXAlignment = props.TextXAlignment or Enum.TextXAlignment.Left
+    props.TextTruncate = Enum.TextTruncate.AtEnd
+    return make("TextLabel", props)
+end
+
+local function button(props)
+    props.AutoButtonColor = false
+    props.BorderSizePixel = 0
+    props.Text = props.Text or ""
+    props.Font = props.Font or Enum.Font.GothamMedium
+    props.TextSize = props.TextSize or 12
+    props.TextColor3 = props.TextColor3 or THEME.text
+    return make("TextButton", props)
+end
+
+local function fire(callback, value)
+    if not callback then return end
+    task.spawn(function()
+        local done, err = pcall(callback, value)
+        if not done then warn("[Regving] UI: " .. tostring(err)) end
+    end)
+end
+
+local function isPress(input)
+    return input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch
+end
+
+local function createHub(options)
+    local window = {}
+    local uiConnections = {}
+    local activeDrag = nil -- { input, move, release }
+
+    local function hook(signal, fn)
+        table.insert(uiConnections, signal:Connect(fn))
+    end
+
+    -- một bộ xử lý kéo duy nhất cho cả chuột và cảm ứng
+    local function onDrag(handle, begin)
+        hook(handle.InputBegan, function(input)
+            if isPress(input) and not activeDrag then
+                local move, release = begin(input)
+                activeDrag = { input = input, move = move, release = release }
+            end
+        end)
+    end
+
+    local function isActive(input)
+        local start = activeDrag and activeDrag.input
+        if not start then return false end
+        if start.UserInputType == Enum.UserInputType.Touch then return input == start end
+        return input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.MouseButton1
+    end
+
+    hook(UIS.InputChanged, function(input)
+        if isActive(input) and activeDrag.move then activeDrag.move(input) end
+    end)
+    hook(UIS.InputEnded, function(input)
+        if isActive(input) and (input == activeDrag.input or input.UserInputType == Enum.UserInputType.MouseButton1) then
+            local release = activeDrag.release
+            activeDrag = nil
+            if release then release() end
+        end
+    end)
+
+    local function draggable(handle, target, onTap)
+        onDrag(handle, function(input)
+            local start, origin, moved = input.Position, target.Position, false
+            return function(current)
+                local delta = current.Position - start
+                if delta.Magnitude > 6 then moved = true end
+                if moved then
+                    target.Position = UDim2.new(origin.X.Scale, origin.X.Offset + delta.X,
+                        origin.Y.Scale, origin.Y.Offset + delta.Y)
+                end
+            end, function()
+                if not moved and onTap then onTap() end
+            end
+        end)
+    end
+
+    local gui = make("ScreenGui", {
+        Name = "regving_gui", ResetOnSpawn = false, DisplayOrder = 10,
+        ZIndexBehavior = Enum.ZIndexBehavior.Sibling, Parent = playerGui,
+    })
+
+    local main = round(make("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(540, 340), BackgroundColor3 = THEME.window,
+        BackgroundTransparency = 0.04, BorderSizePixel = 0, Active = true, Parent = gui,
+    }), 10)
+
+    local scale = make("UIScale", { Parent = main })
+    local camera = Workspace.CurrentCamera
+    local function fit()
+        if not camera then return end
+        local view = camera.ViewportSize
+        scale.Scale = math.max(0.5, math.min(1, (view.X - 24) / 540, (view.Y - 24) / 340))
+    end
+    fit()
+    if camera then hook(camera:GetPropertyChangedSignal("ViewportSize"), fit) end
+
+    local titleBar = make("Frame", {
+        Size = UDim2.new(1, 0, 0, 36), BackgroundTransparency = 1, Active = true, Parent = main,
+    })
+    label({
+        Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -90, 1, 0),
+        Text = options.name .. " | " .. options.subtitle, Font = Enum.Font.GothamBold,
+        TextSize = 13, Parent = titleBar,
+    })
+    draggable(titleBar, main)
+
+    local minimize = button({
+        Position = UDim2.new(1, -68, 0, 4), Size = UDim2.fromOffset(28, 28),
+        BackgroundTransparency = 1, Text = "—", TextSize = 14, Parent = titleBar,
+    })
+    local close = button({
+        Position = UDim2.new(1, -36, 0, 4), Size = UDim2.fromOffset(28, 28),
+        BackgroundTransparency = 1, Text = "X", Font = Enum.Font.GothamBold, TextSize = 14, Parent = titleBar,
+    })
+
+    hook(minimize.Activated, function() main.Visible = false end)
+
+    -- X phải bấm 2 lần trong 2 giây, tránh lỡ tay tắt hub khi đang farm
+    local closeArmed = 0
+    hook(close.Activated, function()
+        if os.clock() - closeArmed < 2 then
+            options.onClose()
+            return
+        end
+        closeArmed = os.clock()
+        close.Text, close.TextColor3 = "?", Color3.fromRGB(239, 68, 68)
+        task.delay(2, function()
+            if close.Parent then close.Text, close.TextColor3 = "X", THEME.text end
+        end)
+    end)
+
+    -- nút nổi: chạm để ẩn/hiện, giữ kéo để di chuyển
+    local floating = round(button({
+        Position = UDim2.new(0, 14, 0, 70), Size = UDim2.fromOffset(46, 46),
+        BackgroundColor3 = THEME.window, Text = "R", Font = Enum.Font.GothamBlack,
+        TextSize = 24, TextColor3 = THEME.accent, Parent = gui,
+    }), 10)
+    make("UIStroke", {
+        Color = THEME.accent, Thickness = 2,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = floating,
+    })
+    draggable(floating, floating, function() main.Visible = not main.Visible end)
+
+    local function scroller(props)
+        props.BackgroundTransparency = 1
+        props.BorderSizePixel = 0
+        props.ScrollBarThickness = 3
+        props.ScrollBarImageColor3 = THEME.track
+        props.CanvasSize = UDim2.new()
+        props.AutomaticCanvasSize = Enum.AutomaticSize.Y
+        props.ScrollingDirection = Enum.ScrollingDirection.Y
+        local frame = make("ScrollingFrame", props)
+        make("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder, Parent = frame })
+        return frame
+    end
+
+    local sidebar = scroller({
+        Position = UDim2.fromOffset(8, 38), Size = UDim2.new(0, 160, 1, -46), Parent = main,
+    })
+    local pages = {}
+
+    local toast = nil
+    function window:Notify(info)
+        if toast then toast:Destroy() end
+        local frame = round(make("Frame", {
+            AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -16, 1, -16),
+            Size = UDim2.fromOffset(260, 56), BackgroundColor3 = THEME.window, Parent = gui,
+        }))
+        toast = frame
+        label({ Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -20, 0, 18),
+            Text = info.title, Font = Enum.Font.GothamBold, Parent = frame })
+        label({ Position = UDim2.fromOffset(10, 26), Size = UDim2.new(1, -20, 0, 24),
+            Text = info.content, TextColor3 = THEME.dim, TextSize = 11, Parent = frame })
+        task.delay(3, function() frame:Destroy() end)
+    end
+
+    function window:SetVisible(value) main.Visible = value end
+    function window:IsVisible() return main.Visible end
+
+    function window:Unload()
+        activeDrag = nil
+        for _, conn in ipairs(uiConnections) do conn:Disconnect() end
+        table.clear(uiConnections)
+        gui:Destroy()
+    end
+
+    function window:CreateTab(info)
+        local tab = {}
+        local page = scroller({
+            Position = UDim2.fromOffset(176, 38), Size = UDim2.new(1, -184, 1, -46),
+            Visible = #pages == 0, Parent = main,
+        })
+
+        local tabButton = round(button({
+            Size = UDim2.new(1, -6, 0, 32), LayoutOrder = #pages + 1,
+            BackgroundColor3 = #pages == 0 and THEME.sideActive or THEME.side, Parent = sidebar,
+        }))
+        local bar = round(make("Frame", {
+            Position = UDim2.fromOffset(0, 6), Size = UDim2.new(0, 3, 1, -12),
+            BackgroundColor3 = THEME.accent, BorderSizePixel = 0,
+            Visible = #pages == 0, Parent = tabButton,
+        }), 2)
+        make("ImageLabel", {
+            Position = UDim2.fromOffset(12, 8), Size = UDim2.fromOffset(16, 16),
+            BackgroundTransparency = 1, Image = "rbxassetid://" .. tostring(info.icon), Parent = tabButton,
+        })
+        label({ Position = UDim2.fromOffset(36, 0), Size = UDim2.new(1, -40, 1, 0),
+            Text = info.name, Parent = tabButton })
+
+        local entry = { page = page, button = tabButton, bar = bar }
+        table.insert(pages, entry)
+        hook(tabButton.Activated, function()
+            for _, other in ipairs(pages) do
+                local selected = other == entry
+                other.page.Visible = selected
+                other.bar.Visible = selected
+                other.button.BackgroundColor3 = selected and THEME.sideActive or THEME.side
+            end
+        end)
+
+        local order = 0
+        local function row(height)
+            order = order + 1
+            return round(make("Frame", {
+                Size = UDim2.new(1, -8, 0, height or 34), LayoutOrder = order,
+                BackgroundColor3 = THEME.row, BorderSizePixel = 0, ClipsDescendants = true, Parent = page,
+            }))
+        end
+        local function rowName(parent, text, width)
+            return label({ Position = UDim2.fromOffset(12, 0), Size = UDim2.new(width or 0.6, -12, 0, 34),
+                Text = text, TextSize = 11, Parent = parent })
+        end
+
+        function tab:CreateSection(props)
+            order = order + 1
+            label({ Size = UDim2.new(1, -8, 0, 28), LayoutOrder = order, Text = "  " .. props.name,
+                Font = Enum.Font.GothamBold, TextSize = 15, Parent = page })
+        end
+
+        function tab:CreateText(props)
+            local frame = row()
+            rowName(frame, props.name, 0.25)
+            local value = label({
+                Position = UDim2.new(0.25, 0, 0, 0), Size = UDim2.new(0.75, -12, 1, 0),
+                Text = props.text, TextSize = 11, TextColor3 = THEME.dim,
+                TextXAlignment = Enum.TextXAlignment.Right, Parent = frame,
+            })
+            return { Set = function(_, text) value.Text = text end }
+        end
+
+        function tab:CreateButton(props)
+            local frame = row()
+            rowName(frame, props.name, 0.85)
+            label({ Position = UDim2.new(1, -28, 0, 0), Size = UDim2.new(0, 16, 1, 0),
+                Text = ">", TextSize = 14, Parent = frame })
+            local hit = button({ Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Parent = frame })
+            hook(hit.Activated, function() fire(props.callback) end)
+        end
+
+        function tab:CreateToggle(props)
+            local frame = row()
+            rowName(frame, props.name, 0.8)
+            local pill = round(make("Frame", {
+                AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0),
+                Size = UDim2.fromOffset(40, 20), BackgroundColor3 = THEME.box,
+                BorderSizePixel = 0, Parent = frame,
+            }), 10)
+            local knob = round(make("Frame", {
+                AnchorPoint = Vector2.new(0, 0.5), Size = UDim2.fromOffset(14, 14),
+                BorderSizePixel = 0, Parent = pill,
+            }), 7)
+
+            local state = props.value == true
+            local function draw()
+                knob.Position = UDim2.new(0, state and 23 or 3, 0.5, 0)
+                knob.BackgroundColor3 = state and THEME.accent or THEME.off
+            end
+            draw()
+
+            local toggle = {}
+            function toggle:Set(value, silent)
+                state = value == true
+                draw()
+                if not silent then fire(props.callback, state) end
+            end
+            local hit = button({ Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Parent = frame })
+            hook(hit.Activated, function() toggle:Set(not state) end)
+            return toggle
+        end
+
+        function tab:CreateSlider(props)
+            local frame = row()
+            rowName(frame, props.name, 0.4)
+            local minimum, maximum, step = props.range[1], props.range[2], props.increment
+            local value = props.value
+
+            local number = label({
+                Position = UDim2.new(0.4, 0, 0, 0), Size = UDim2.new(0.12, 0, 1, 0),
+                Text = tostring(value), Font = Enum.Font.GothamBold,
+                TextXAlignment = Enum.TextXAlignment.Right, Parent = frame,
+            })
+            local hit = button({
+                Position = UDim2.new(0.55, 0, 0, 0), Size = UDim2.new(0.45, -12, 1, 0),
+                BackgroundTransparency = 1, Parent = frame,
+            })
+            local track_ = round(make("Frame", {
+                Position = UDim2.new(0, 0, 0.5, -4), Size = UDim2.new(1, 0, 0, 8),
+                BackgroundColor3 = THEME.track, BorderSizePixel = 0, Parent = hit,
+            }), 4)
+            local fill = round(make("Frame", {
+                BackgroundColor3 = THEME.accent, BorderSizePixel = 0, Parent = track_,
+            }), 4)
+            local function draw()
+                number.Text = tostring(value)
+                fill.Size = UDim2.fromScale((value - minimum) / (maximum - minimum), 1)
+            end
+            draw()
+
+            local function update(input)
+                local width = track_.AbsoluteSize.X
+                if width <= 0 then return end
+                local ratio = math.clamp((input.Position.X - track_.AbsolutePosition.X) / width, 0, 1)
+                local snapped = minimum + math.floor(ratio * (maximum - minimum) / step + 0.5) * step
+                snapped = math.clamp(snapped, minimum, maximum)
+                if snapped ~= value then
+                    value = snapped
+                    draw()
+                    fire(props.callback, value)
+                end
+            end
+            onDrag(hit, function(input)
+                page.ScrollingEnabled = false -- tránh trang bị cuộn khi đang kéo slider
+                update(input)
+                return update, function() page.ScrollingEnabled = true end
+            end)
+        end
+
+        function tab:CreateDropdown(props)
+            local frame = row()
+            rowName(frame, props.name, 0.45)
+            local arrow = label({
+                Position = UDim2.new(0.52, -20, 0, 0), Size = UDim2.fromOffset(16, 34),
+                Text = "v", Parent = frame,
+            })
+            local box = round(make("Frame", {
+                Position = UDim2.new(0.52, 0, 0, 6), Size = UDim2.new(0.48, -10, 0, 22),
+                BackgroundColor3 = THEME.box, BorderSizePixel = 0, Parent = frame,
+            }), 6)
+            local shown = label({
+                Size = UDim2.fromScale(1, 1), Font = Enum.Font.GothamBold, TextSize = 11,
+                TextXAlignment = Enum.TextXAlignment.Center, Parent = box,
+            })
+
+            local picked = {}
+            if props.multiSelect then
+                for _, item in ipairs(props.value or {}) do picked[item] = true end
+            elseif props.value then
+                picked[props.value] = true
+            end
+
+            local open = false
+            local optionButtons = {}
+            local function selection()
+                local list = {}
+                for _, item in ipairs(props.options) do
+                    if picked[item] then table.insert(list, item) end
+                end
+                return list
+            end
+            local function draw()
+                local list = selection()
+                shown.Text = #list > 0 and table.concat(list, ", ") or "Chưa chọn"
+                for item, option in pairs(optionButtons) do
+                    option.BackgroundColor3 = picked[item] and THEME.accent or THEME.box
+                end
+                arrow.Text = open and "^" or "v"
+                frame.Size = UDim2.new(1, -8, 0, open and (34 + #props.options * 28 + 4) or 34)
+            end
+
+            local header = button({ Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, Parent = frame })
+            hook(header.Activated, function()
+                open = not open
+                draw()
+            end)
+
+            for index, item in ipairs(props.options) do
+                local option = round(button({
+                    Position = UDim2.fromOffset(10, 34 + (index - 1) * 28),
+                    Size = UDim2.new(1, -20, 0, 24), Text = item, TextSize = 11, Parent = frame,
+                }), 6)
+                optionB
