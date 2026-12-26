@@ -1,0 +1,279 @@
+-- regving - auto nhặt rương Blox Fruits
+-- RightShift: bật/tắt | Nút "Quét": in danh sách rương ra console (F9)
+
+local CONFIG = {
+    -- Tag, attribute và tên rương lấy từ script công khai, CHƯA kiểm chứng trên bản game hiện tại.
+    ChestTag = "_ChestTagged",
+    DisabledAttribute = "IsDisabled",
+    FallbackNames = { Chest1 = true, Chest2 = true, Chest3 = true },
+
+    Speed = 300,            -- studs/giây
+    ArriveDistance = 3,
+    TouchSeconds = 1.5,     -- thời gian chờ server ghi nhận chạm rương
+    RetrySeconds = 60,      -- bỏ qua rương không nhặt được trong khoảng này
+    RescanSeconds = 5,      -- chu kỳ quét lại theo tên khi không có tag
+    ToggleKey = Enum.KeyCode.RightShift,
+}
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local CollectionService = game:GetService("CollectionService")
+local UserInputService = game:GetService("UserInputService")
+
+local LocalPlayer = Players.LocalPlayer
+local env = (getgenv and getgenv()) or _G
+
+-- Chạy lại script thì dọn bản cũ trước
+if env.SucVatBienStop then
+    env.SucVatBienStop()
+end
+
+local alive = true
+local enabled = false
+local collected = 0
+local skipUntil = setmetatable({}, { __mode = "k" })
+local connections = {}
+local noclipped = {}
+local namedCache, namedCacheTime = {}, -math.huge
+local statusLabel, toggleButton
+
+local function setStatus(text)
+    if statusLabel then
+        statusLabel.Text = text .. " | Đã nhặt: " .. collected
+    end
+end
+
+local function getCharacter()
+    local character = LocalPlayer.Character
+    if not character then return nil end
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    local root = character:FindFirstChild("HumanoidRootPart")
+    if not humanoid or not root or humanoid.Health <= 0 then return nil end
+    return character, root, humanoid
+end
+
+local function isFinite(v)
+    return v.X == v.X and v.Y == v.Y and v.Z == v.Z and v.Magnitude < 1e7
+end
+
+local function getPosition(chest)
+    if chest:IsA("BasePart") then
+        return chest.Position
+    elseif chest:IsA("Model") then
+        return chest:GetPivot().Position
+    end
+    return nil
+end
+
+local function isAvailable(chest)
+    return chest:IsDescendantOf(workspace) and not chest:GetAttribute(CONFIG.DisabledAttribute)
+end
+
+local function listChests()
+    local tagged = CollectionService:GetTagged(CONFIG.ChestTag)
+    if #tagged > 0 then
+        return tagged, "tag"
+    end
+    if os.clock() - namedCacheTime >= CONFIG.RescanSeconds then
+        namedCache, namedCacheTime = {}, os.clock()
+        for _, item in ipairs(workspace:GetDescendants()) do
+            if CONFIG.FallbackNames[item.Name] and (item:IsA("BasePart") or item:IsA("Model")) then
+                table.insert(namedCache, item)
+            end
+        end
+    end
+    return namedCache, "tên"
+end
+
+local function findNearest(origin)
+    local best, bestDistance = nil, math.huge
+    local now = os.clock()
+    for _, chest in ipairs((listChests())) do
+        if isAvailable(chest) and (skipUntil[chest] or 0) <= now then
+            local position = getPosition(chest)
+            if position and isFinite(position) then
+                local distance = (position - origin).Magnitude
+                if distance < bestDistance then
+                    best, bestDistance = chest, distance
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function restoreCollision()
+    for part in pairs(noclipped) do
+        if part.Parent then
+            part.CanCollide = true
+        end
+    end
+    noclipped = {}
+end
+
+local function canContinue(character)
+    local current = getCharacter()
+    return alive and enabled and current == character
+end
+
+local function collect(chest)
+    local character, root, humanoid = getCharacter()
+    if not character then return end
+    if humanoid.SeatPart then
+        humanoid.Sit = false
+        task.wait(0.2)
+    end
+
+    -- Bay tới rương
+    while canContinue(character) and isAvailable(chest) do
+        local target = getPosition(chest)
+        if not target then return end
+        local offset = target - root.Position
+        if offset.Magnitude <= CONFIG.ArriveDistance then break end
+        local dt = RunService.Heartbeat:Wait()
+        if not canContinue(character) then return end
+        local step = math.min(CONFIG.Speed * dt, offset.Magnitude)
+        root.CFrame = root.CFrame.Rotation + (root.Position + offset.Unit * step)
+        root.AssemblyLinearVelocity = Vector3.zero
+    end
+
+    -- Chạm rương cho tới khi nó biến mất/bị vô hiệu hoá
+    local deadline = os.clock() + CONFIG.TouchSeconds
+    local side = 1
+    while canContinue(character) and isAvailable(chest) and os.clock() < deadline do
+        local target = getPosition(chest)
+        if not target then break end
+        root.CFrame = root.CFrame.Rotation + (target + Vector3.new(0, side, 0))
+        root.AssemblyLinearVelocity = Vector3.zero
+        side = -side
+        task.wait(0.1)
+    end
+
+    if canContinue(character) then
+        if isAvailable(chest) then
+            skipUntil[chest] = os.clock() + CONFIG.RetrySeconds
+        else
+            -- Có thể người khác nhặt trước; số đếm chỉ mang tính tham khảo
+            collected = collected + 1
+        end
+    end
+end
+
+local function dumpChests()
+    local chests, source = listChests()
+    print("[SVB] Nguồn: " .. source .. " | số lượng: " .. #chests)
+    for i = 1, math.min(#chests, 20) do
+        local chest = chests[i]
+        print("[SVB]", chest.ClassName, chest:GetFullName(),
+            "disabled=" .. tostring(chest:GetAttribute(CONFIG.DisabledAttribute)))
+    end
+    -- Dò thêm mọi thứ có chữ "chest" để sửa CONFIG nếu game đã đổi
+    local shown = 0
+    for _, item in ipairs(workspace:GetDescendants()) do
+        if shown < 30 and string.find(string.lower(item.Name), "chest", 1, true) then
+            local attributes = {}
+            for name, value in pairs(item:GetAttributes()) do
+                table.insert(attributes, name .. "=" .. tostring(value))
+            end
+            print("[SVB?]", item.ClassName, item:GetFullName(),
+                "tags=" .. table.concat(CollectionService:GetTags(item), ","),
+                table.concat(attributes, ","))
+            shown = shown + 1
+        end
+    end
+    setStatus("Đã in " .. #chests .. " rương (F9)")
+end
+
+local function setEnabled(value)
+    enabled = value
+    toggleButton.Text = value and "TẮT (RightShift)" or "BẬT (RightShift)"
+    if not value then
+        restoreCollision()
+    end
+    setStatus(value and "Đang chạy" or "Đã dừng")
+end
+
+-- Giao diện
+local gui = Instance.new("ScreenGui")
+gui.Name = "SucVatBienHaiAnh"
+gui.ResetOnSpawn = false
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(250, 132)
+frame.Position = UDim2.fromOffset(20, 120)
+frame.BackgroundColor3 = Color3.fromRGB(20, 30, 45)
+frame.Active = true
+frame.Draggable = true
+frame.Parent = gui
+
+local function makeElement(className, text, y)
+    local element = Instance.new(className)
+    element.Size = UDim2.new(1, -12, 0, 26)
+    element.Position = UDim2.fromOffset(6, y)
+    element.BackgroundColor3 = Color3.fromRGB(35, 55, 80)
+    element.TextColor3 = Color3.new(1, 1, 1)
+    element.Font = Enum.Font.GothamBold
+    element.TextSize = 13
+    element.Text = text
+    element.Parent = frame
+    return element
+end
+
+makeElement("TextLabel", "Súc Vật Biển (Hải Anh)", 6)
+toggleButton = makeElement("TextButton", "BẬT (RightShift)", 36)
+local scanButton = makeElement("TextButton", "Quét", 66)
+statusLabel = makeElement("TextLabel", "", 96)
+setStatus("Đã dừng")
+
+local ok, hidden = pcall(function() return gethui() end)
+gui.Parent = (ok and hidden) or LocalPlayer:WaitForChild("PlayerGui")
+
+table.insert(connections, toggleButton.MouseButton1Click:Connect(function()
+    setEnabled(not enabled)
+end))
+table.insert(connections, scanButton.MouseButton1Click:Connect(dumpChests))
+table.insert(connections, UserInputService.InputBegan:Connect(function(input, processed)
+    if not processed and input.KeyCode == CONFIG.ToggleKey then
+        setEnabled(not enabled)
+    end
+end))
+
+-- Noclip chỉ khi đang bật
+table.insert(connections, RunService.Stepped:Connect(function()
+    local character = LocalPlayer.Character
+    if not enabled or not character then return end
+    for _, part in ipairs(character:GetDescendants()) do
+        if part:IsA("BasePart") and part.CanCollide then
+            noclipped[part] = true
+            part.CanCollide = false
+        end
+    end
+end))
+
+env.SucVatBienStop = function()
+    alive = false
+    enabled = false
+    for _, connection in ipairs(connections) do
+        connection:Disconnect()
+    end
+    restoreCollision()
+    gui:Destroy()
+    env.SucVatBienStop = nil
+end
+
+task.spawn(function()
+    while alive do
+        local character, root = getCharacter()
+        if enabled and character then
+            local chest = findNearest(root.Position)
+            if chest then
+                setStatus("Đang tới " .. chest.Name)
+                collect(chest)
+            else
+                setStatus("Không thấy rương")
+                task.wait(1)
+            end
+        end
+        task.wait(0.1)
+    end
+end)
