@@ -1,0 +1,524 @@
+-- Regving Hub Cheat - auto nhặt rương Blox Fruits
+-- RightShift: bật/tắt nhặt | Nút tròn "RH": ẩn/hiện bảng | Nút "Quét": in danh sách rương ra console (F9)
+
+local CONFIG = {
+    -- Tag, attribute và tên rương lấy từ script công khai, CHƯA kiểm chứng trên bản game hiện tại.
+    ChestTag = "_ChestTagged",
+    DisabledAttribute = "IsDisabled",
+    FallbackNames = { Chest1 = true, Chest2 = true, Chest3 = true },
+
+    Speed = 300,            -- studs/giây
+    ArriveDistance = 3,
+    TouchSeconds = 1.5,     -- thời gian chờ server ghi nhận chạm rương
+    RetrySeconds = 60,      -- bỏ qua rương không nhặt được trong khoảng này
+    RescanSeconds = 5,      -- chu kỳ quét lại theo tên khi không có tag
+    ToggleKey = Enum.KeyCode.RightShift,
+
+    -- Kaitun
+    AutoStart = true,           -- chạy script là tự nhặt
+    Team = "Marines",           -- Hải quân
+    AutoHop = true,
+    HopNoChestSeconds = 8,      -- hết rương liên tục chừng này giây thì đổi server
+    HopMaxSeconds = 600,        -- ở một server quá lâu thì đổi (0 = tắt)
+    -- Tên file trong thư mục workspace của executor, dùng để tự chạy lại sau khi hop
+    ScriptFile = "RegvingHubCheat.lua",
+}
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local CollectionService = game:GetService("CollectionService")
+local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TeleportService = game:GetService("TeleportService")
+local HttpService = game:GetService("HttpService")
+
+if not game:IsLoaded() then
+    game.Loaded:Wait()
+end
+
+local LocalPlayer = Players.LocalPlayer
+local env = (getgenv and getgenv()) or _G
+
+-- Chạy lại script thì dọn bản cũ trước (kể cả bản tên cũ)
+if env.SucVatBienStop then
+    env.SucVatBienStop()
+end
+if env.RegvingHubStop then
+    env.RegvingHubStop()
+end
+
+local alive = true
+local enabled = false
+local carry = env.RegvingCarry or {}
+env.RegvingCarry = nil
+local collected = carry.collected or 0
+local autoHop = CONFIG.AutoHop
+local hopping, queued = false, false
+local tried = { [game.JobId] = true }
+local hopButton
+local skipUntil = setmetatable({}, { __mode = "k" })
+local connections = {}
+local noclipped = {}
+local namedCache, namedCacheTime = {}, -math.huge
+local statusLabel, toggleButton, collectedValue
+local startedAt = os.clock() - (carry.elapsed or 0)
+local joinedAt = os.clock()
+
+local THEME = {
+    Background = Color3.fromRGB(16, 16, 20),
+    Card = Color3.fromRGB(28, 28, 35),
+    Accent = Color3.fromRGB(255, 205, 50),
+    Danger = Color3.fromRGB(235, 80, 80),
+    Text = Color3.fromRGB(245, 245, 245),
+    Muted = Color3.fromRGB(160, 160, 172),
+    Dark = Color3.fromRGB(20, 20, 20),
+}
+
+local function setStatus(text)
+    if statusLabel then
+        statusLabel.Text = "Trạng thái: " .. text
+    end
+    if collectedValue then
+        collectedValue.Text = tostring(collected)
+    end
+end
+
+local function getCharacter()
+    local character = LocalPlayer.Character
+    if not character then return nil end
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    local root = character:FindFirstChild("HumanoidRootPart")
+    if not humanoid or not root or humanoid.Health <= 0 then return nil end
+    return character, root, humanoid
+end
+
+local function isFinite(v)
+    return v.X == v.X and v.Y == v.Y and v.Z == v.Z and v.Magnitude < 1e7
+end
+
+local function getPosition(chest)
+    if chest:IsA("BasePart") then
+        return chest.Position
+    elseif chest:IsA("Model") then
+        return chest:GetPivot().Position
+    end
+    return nil
+end
+
+local function isAvailable(chest)
+    return chest:IsDescendantOf(workspace) and not chest:GetAttribute(CONFIG.DisabledAttribute)
+end
+
+local function listChests()
+    local tagged = CollectionService:GetTagged(CONFIG.ChestTag)
+    if #tagged > 0 then
+        return tagged, "tag"
+    end
+    if os.clock() - namedCacheTime >= CONFIG.RescanSeconds then
+        namedCache, namedCacheTime = {}, os.clock()
+        for _, item in ipairs(workspace:GetDescendants()) do
+            if CONFIG.FallbackNames[item.Name] and (item:IsA("BasePart") or item:IsA("Model")) then
+                table.insert(namedCache, item)
+            end
+        end
+    end
+    return namedCache, "tên"
+end
+
+local function findNearest(origin)
+    local best, bestDistance = nil, math.huge
+    local now = os.clock()
+    for _, chest in ipairs((listChests())) do
+        if isAvailable(chest) and (skipUntil[chest] or 0) <= now then
+            local position = getPosition(chest)
+            if position and isFinite(position) then
+                local distance = (position - origin).Magnitude
+                if distance < bestDistance then
+                    best, bestDistance = chest, distance
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function restoreCollision()
+    for part in pairs(noclipped) do
+        if part.Parent then
+            part.CanCollide = true
+        end
+    end
+    noclipped = {}
+end
+
+local function canContinue(character)
+    local current = getCharacter()
+    return alive and enabled and current == character
+end
+
+local function collect(chest)
+    local character, root, humanoid = getCharacter()
+    if not character then return end
+    if humanoid.SeatPart then
+        humanoid.Sit = false
+        task.wait(0.2)
+    end
+
+    -- Bay tới rương
+    while canContinue(character) and isAvailable(chest) do
+        local target = getPosition(chest)
+        if not target then return end
+        local offset = target - root.Position
+        if offset.Magnitude <= CONFIG.ArriveDistance then break end
+        local dt = RunService.Heartbeat:Wait()
+        if not canContinue(character) then return end
+        local step = math.min(CONFIG.Speed * dt, offset.Magnitude)
+        root.CFrame = root.CFrame.Rotation + (root.Position + offset.Unit * step)
+        root.AssemblyLinearVelocity = Vector3.zero
+    end
+
+    -- Chạm rương cho tới khi nó biến mất/bị vô hiệu hoá
+    local deadline = os.clock() + CONFIG.TouchSeconds
+    local side = 1
+    while canContinue(character) and isAvailable(chest) and os.clock() < deadline do
+        local target = getPosition(chest)
+        if not target then break end
+        root.CFrame = root.CFrame.Rotation + (target + Vector3.new(0, side, 0))
+        root.AssemblyLinearVelocity = Vector3.zero
+        side = -side
+        task.wait(0.1)
+    end
+
+    if canContinue(character) then
+        if isAvailable(chest) then
+            skipUntil[chest] = os.clock() + CONFIG.RetrySeconds
+        else
+            -- Có thể người khác nhặt trước; số đếm chỉ mang tính tham khảo
+            collected = collected + 1
+        end
+    end
+end
+
+local function dumpChests()
+    local chests, source = listChests()
+    print("[RH] Nguồn: " .. source .. " | số lượng: " .. #chests)
+    for i = 1, math.min(#chests, 20) do
+        local chest = chests[i]
+        print("[RH]", chest.ClassName, chest:GetFullName(),
+            "disabled=" .. tostring(chest:GetAttribute(CONFIG.DisabledAttribute)))
+    end
+    -- Dò thêm mọi thứ có chữ "chest" để sửa CONFIG nếu game đã đổi
+    local shown = 0
+    for _, item in ipairs(workspace:GetDescendants()) do
+        if shown < 30 and string.find(string.lower(item.Name), "chest", 1, true) then
+            local attributes = {}
+            for name, value in pairs(item:GetAttributes()) do
+                table.insert(attributes, name .. "=" .. tostring(value))
+            end
+            print("[RH?]", item.ClassName, item:GetFullName(),
+                "tags=" .. table.concat(CollectionService:GetTags(item), ","),
+                table.concat(attributes, ","))
+            shown = shown + 1
+        end
+    end
+    setStatus("Đã in " .. #chests .. " rương (F9)")
+end
+
+-- Chọn phe: remote lấy theo script công khai, CHƯA kiểm chứng trên bản game hiện tại
+local function chooseTeam()
+    for _ = 1, 10 do
+        if not alive then return false end
+        if LocalPlayer.Team and LocalPlayer.Team.Name == CONFIG.Team then return true end
+        setStatus("Đang chọn phe Hải quân")
+        local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+        local commF = remotes and remotes:FindFirstChild("CommF_")
+        if commF then
+            -- spawn riêng để remote không trả lời cũng không treo script
+            task.spawn(pcall, function() commF:InvokeServer("SetTeam", CONFIG.Team) end)
+        end
+        task.wait(2)
+    end
+    return LocalPlayer.Team ~= nil and LocalPlayer.Team.Name == CONFIG.Team
+end
+
+local function queueSelf()
+    if queued then return true end
+    local queue = queue_on_teleport or (syn and syn.queue_on_teleport)
+        or (fluxus and fluxus.queue_on_teleport)
+    if not queue or not isfile or not isfile(CONFIG.ScriptFile) then return false end
+    local code = string.format(
+        "local e=(getgenv and getgenv()) or _G e.RegvingCarry={collected=%d,elapsed=%d} loadstring(readfile(%q))()",
+        collected, math.floor(os.clock() - startedAt), CONFIG.ScriptFile)
+    queued = pcall(queue, code)
+    return queued
+end
+
+local function canHop()
+    return alive and enabled and autoHop
+end
+
+-- Cách 1: __ServerBrowser của game (theo script công khai, CHƯA kiểm chứng)
+local function hopByBrowser()
+    local browser = ReplicatedStorage:FindFirstChild("__ServerBrowser")
+    if not browser then return end
+    for page = 1, 10 do
+        if not canHop() then return end
+        local ok, servers = pcall(function() return browser:InvokeServer(page) end)
+        if ok and type(servers) == "table" then
+            for jobId, info in pairs(servers) do
+                if not tried[jobId] and type(info) == "table" and (tonumber(info.Count) or 99) < 10 then
+                    tried[jobId] = true
+                    setStatus("Đang đổi server")
+                    pcall(function() browser:InvokeServer("teleport", jobId) end)
+                    task.wait(8) -- teleport được thì script dừng ở đây
+                    return
+                end
+            end
+        end
+    end
+end
+
+-- Cách 2: danh sách server công khai của Roblox + TeleportService
+local function hopByApi()
+    local url = "https://games.roblox.com/v1/games/" .. game.PlaceId
+        .. "/servers/Public?sortOrder=Asc&excludeFullGames=true&limit=100"
+    local ok, body = pcall(function() return HttpService:JSONDecode(game:HttpGet(url)) end)
+    if not ok or type(body) ~= "table" or not body.data then return end
+    local candidates = {}
+    for _, server in ipairs(body.data) do
+        if not tried[server.id] and server.playing < server.maxPlayers then
+            table.insert(candidates, server.id)
+        end
+    end
+    if #candidates == 0 or not canHop() then return end
+    local jobId = candidates[math.random(#candidates)]
+    tried[jobId] = true
+    setStatus("Đang đổi server")
+    pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, jobId, LocalPlayer) end)
+    task.wait(8)
+end
+
+local function hop()
+    if hopping or not canHop() then return end
+    hopping = true
+    local autoRun = queueSelf()
+    if not autoRun then
+        warn("[RH] Không tự chạy lại được sau khi hop: kiểm tra file " .. CONFIG.ScriptFile)
+    end
+    hopByBrowser()
+    if canHop() then hopByApi() end
+    -- Còn ở đây nghĩa là chưa teleport được
+    if canHop() then
+        setStatus("Đổi server thất bại, sẽ thử lại")
+        task.wait(10)
+    end
+    hopping = false
+end
+
+local function setEnabled(value)
+    enabled = value
+    toggleButton.Text = value and "TẮT (RightShift)" or "BẬT (RightShift)"
+    toggleButton.BackgroundColor3 = value and THEME.Danger or THEME.Accent
+    if not value then
+        restoreCollision()
+    end
+    setStatus(value and "Đang chạy" or "Đã dừng")
+end
+
+-- Giao diện
+local function create(className, properties, parent)
+    local object = Instance.new(className)
+    for name, value in pairs(properties) do
+        object[name] = value
+    end
+    object.Parent = parent
+    return object
+end
+
+local function round(object, radius)
+    create("UICorner", { CornerRadius = UDim.new(0, radius) }, object)
+end
+
+local function outline(object, thickness)
+    create("UIStroke", {
+        Color = THEME.Accent,
+        Thickness = thickness,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+    }, object)
+end
+
+local function makeText(className, parent, text, x, y, width, height, size, color)
+    return create(className, {
+        Position = UDim2.fromOffset(x, y),
+        Size = UDim2.fromOffset(width, height),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.GothamBold,
+        TextSize = size,
+        TextColor3 = color,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+        Text = text,
+    }, parent)
+end
+
+local gui = create("ScreenGui", { Name = "RegvingHubCheat", ResetOnSpawn = false }, nil)
+
+local frame = create("Frame", {
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.fromOffset(420, 270),
+    BackgroundColor3 = THEME.Background,
+    BackgroundTransparency = 0.08,
+    Active = true,
+    Draggable = true,
+}, gui)
+round(frame, 14)
+outline(frame, 2)
+
+makeText("TextLabel", frame, "REGVING HUB CHEAT", 12, 10, 396, 28, 22, THEME.Accent)
+makeText("TextLabel", frame, "Kaitun Chest | Hải quân | Blox Fruits", 12, 38, 396, 18, 12, THEME.Muted)
+statusLabel = makeText("TextLabel", frame, "", 12, 62, 396, 24, 14, THEME.Text)
+
+local function makeCard(title, column, row)
+    local card = create("Frame", {
+        Position = UDim2.fromOffset(12 + column * 134, 92 + row * 60),
+        Size = UDim2.fromOffset(128, 54),
+        BackgroundColor3 = THEME.Card,
+    }, frame)
+    round(card, 8)
+    makeText("TextLabel", card, title, 4, 6, 120, 16, 11, THEME.Muted)
+    return makeText("TextLabel", card, "?", 4, 25, 120, 22, 16, THEME.Text)
+end
+
+collectedValue = makeCard("RƯƠNG ĐÃ NHẶT", 0, 0)
+local timeValue = makeCard("THỜI GIAN TREO", 1, 0)
+local fpsValue = makeCard("FPS", 2, 0)
+-- Tên giá trị trong LocalPlayer.Data lấy theo script công khai, CHƯA kiểm chứng; không thấy thì hiện "?"
+local dataCards = {
+    Level = makeCard("LEVEL", 0, 1),
+    Beli = makeCard("BELI", 1, 1),
+    Fragments = makeCard("FRAGMENTS", 2, 1),
+}
+
+local function makeButton(text, x, width, color, textColor)
+    local button = makeText("TextButton", frame, text, x, 218, width, 38, 14, textColor)
+    button.BackgroundTransparency = 0
+    button.BackgroundColor3 = color
+    round(button, 8)
+    return button
+end
+
+toggleButton = makeButton("BẬT (RightShift)", 12, 180, THEME.Accent, THEME.Dark)
+hopButton = makeButton(autoHop and "Hop: BẬT" or "Hop: TẮT", 198, 120, THEME.Card, THEME.Text)
+local scanButton = makeButton("Quét", 324, 84, THEME.Card, THEME.Text)
+
+local hideButton = makeText("TextButton", gui, "RH", 16, 110, 46, 46, 16, THEME.Accent)
+hideButton.BackgroundTransparency = 0
+hideButton.BackgroundColor3 = THEME.Background
+round(hideButton, 23)
+outline(hideButton, 2)
+
+setStatus("Đã dừng")
+
+local ok, hidden = pcall(function() return gethui() end)
+gui.Parent = (ok and hidden) or LocalPlayer:WaitForChild("PlayerGui")
+
+local function updateStats(fps)
+    local elapsed = math.floor(os.clock() - startedAt)
+    timeValue.Text = string.format("%02d:%02d:%02d",
+        math.floor(elapsed / 3600), math.floor(elapsed / 60) % 60, elapsed % 60)
+    fpsValue.Text = tostring(fps)
+    local data = LocalPlayer:FindFirstChild("Data")
+    for name, label in pairs(dataCards) do
+        local value = data and data:FindFirstChild(name)
+        label.Text = (value and value:IsA("ValueBase")) and tostring(value.Value) or "?"
+    end
+end
+
+local frames, lastUpdate = 0, os.clock()
+table.insert(connections, RunService.RenderStepped:Connect(function()
+    frames = frames + 1
+    local passed = os.clock() - lastUpdate
+    if passed >= 1 then
+        updateStats(math.floor(frames / passed + 0.5))
+        frames, lastUpdate = 0, os.clock()
+    end
+end))
+table.insert(connections, hideButton.MouseButton1Click:Connect(function()
+    frame.Visible = not frame.Visible
+end))
+
+table.insert(connections, toggleButton.MouseButton1Click:Connect(function()
+    setEnabled(not enabled)
+end))
+table.insert(connections, scanButton.MouseButton1Click:Connect(dumpChests))
+table.insert(connections, hopButton.MouseButton1Click:Connect(function()
+    autoHop = not autoHop
+    hopButton.Text = autoHop and "Hop: BẬT" or "Hop: TẮT"
+end))
+table.insert(connections, UserInputService.InputBegan:Connect(function(input, processed)
+    if not processed and input.KeyCode == CONFIG.ToggleKey then
+        setEnabled(not enabled)
+    end
+end))
+
+-- Noclip chỉ khi đang bật
+table.insert(connections, RunService.Stepped:Connect(function()
+    local character = LocalPlayer.Character
+    if not enabled or not character then return end
+    for _, part in ipairs(character:GetDescendants()) do
+        if part:IsA("BasePart") and part.CanCollide then
+            noclipped[part] = true
+            part.CanCollide = false
+        end
+    end
+end))
+
+env.RegvingHubStop = function()
+    alive = false
+    enabled = false
+    for _, connection in ipairs(connections) do
+        connection:Disconnect()
+    end
+    restoreCollision()
+    gui:Destroy()
+    env.RegvingHubStop = nil
+end
+
+task.spawn(function()
+    local joinedTeam = chooseTeam()
+    if not joinedTeam then
+        warn("[RH] Chưa chọn được phe, hãy bấm Hải quân bằng tay")
+        setStatus("Hãy chọn phe bằng tay")
+        while alive and not LocalPlayer.Team do task.wait(1) end
+    end
+    if alive and CONFIG.AutoStart and not enabled then
+        setEnabled(true)
+    end
+
+    local emptySince = nil
+    while alive do
+        local character, root = getCharacter()
+        if enabled and character then
+            local expired = CONFIG.HopMaxSeconds > 0 and os.clock() - joinedAt >= CONFIG.HopMaxSeconds
+            local chest = findNearest(root.Position)
+            if autoHop and expired then
+                hop()
+            elseif chest then
+                emptySince = nil
+                setStatus("Đang tới " .. chest.Name)
+                collect(chest)
+            else
+                emptySince = emptySince or os.clock()
+                setStatus("Không thấy rương")
+                if autoHop and os.clock() - emptySince >= CONFIG.HopNoChestSeconds then
+                    hop()
+                    emptySince = nil
+                end
+                task.wait(1)
+            end
+        else
+            emptySince = nil
+        end
+        task.wait(0.1)
+    end
+end)
